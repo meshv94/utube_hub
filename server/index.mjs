@@ -6,6 +6,18 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFile, spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import {
+  R2_ENABLED,
+  R2_PUBLIC_BASE,
+  R2_BUCKET,
+  createPresignedPutUrl,
+  createPresignedGetUrl,
+  getPublicObjectUrl,
+  putBufferToR2,
+  deleteR2Object,
+  loadDbFromR2,
+  saveDbToR2,
+} from './r2.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -141,10 +153,17 @@ function readDb() {
   }
 }
 
-function writeDb(db) {
+let r2SyncTimer = null;
+function writeDb(nextDb) {
   const tmp = `${DB_PATH}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(db, null, 2), 'utf8');
+  fs.writeFileSync(tmp, JSON.stringify(nextDb, null, 2), 'utf8');
   fs.renameSync(tmp, DB_PATH);
+  if (R2_ENABLED) {
+    if (r2SyncTimer) clearTimeout(r2SyncTimer);
+    r2SyncTimer = setTimeout(() => {
+      saveDbToR2(nextDb).catch((err) => console.warn('[r2] Failed to sync meta/db.json:', err?.message));
+    }, 350);
+  }
 }
 
 let db = readDb();
@@ -305,11 +324,16 @@ app.use((_req, res, next) => {
 
 // ---- Health & Status ----
 app.get('/api/health', (_req, res) => {
-  const usedBytes = getStorageBytes(STORAGE_DIR);
+  const usedBytes = R2_ENABLED
+    ? db.videos.reduce((sum, v) => sum + Number(v.fileSizeBytes || 0), 0)
+    : getStorageBytes(STORAGE_DIR);
   res.json({
     ok: true,
-    mode: 'pc-storage-server',
-    storageDir: STORAGE_DIR,
+    mode: R2_ENABLED ? 'cloudflare-r2' : 'local-disk',
+    r2Enabled: R2_ENABLED,
+    r2Bucket: R2_ENABLED ? R2_BUCKET : null,
+    r2PublicUrlConfigured: Boolean(R2_PUBLIC_BASE),
+    storageDir: R2_ENABLED ? `r2://${R2_BUCKET}` : STORAGE_DIR,
     videoCount: db.videos.length,
     channelCount: db.channels.length,
     usedBytes,
@@ -320,25 +344,78 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+// ---- Direct Browser -> Cloudflare R2 Presigned PUT URL (0 bytes through Render!) ----
+app.post('/api/r2/presign', async (req, res) => {
+  if (!R2_ENABLED) {
+    return res.status(400).json({ error: 'Cloudflare R2 is not configured on the server.' });
+  }
+  try {
+    const filename = String(req.body?.filename || 'upload.bin');
+    const kind = req.body?.kind === 'media' ? 'media' : 'videos';
+    const contentType = String(
+      req.body?.contentType || MIME_BY_EXT[safeExt(filename)] || 'application/octet-stream'
+    );
+    const ext = safeExt(filename);
+    const key = `${kind}/${Date.now()}-${Math.random().toString(36).slice(2, 8)}${ext}`;
+    const uploadUrl = await createPresignedPutUrl(key, contentType, 3600);
+    res.json({
+      key,
+      uploadUrl,
+      contentType,
+      publicUrl: getPublicObjectUrl(key),
+    });
+  } catch (err) {
+    console.error('[r2] presign failed:', err);
+    res.status(500).json({ error: err?.message || 'Failed to generate upload URL' });
+  }
+});
+
 // ---- Shared Global State ----
 app.get('/api/state', (_req, res) => {
   res.json({
     videos: db.videos.map((v) => ({
       ...v,
-      // Frontend prepends server base URL for relative /api/* paths
-      videoUrl: v.storedFile ? `/api/stream/${v.id}` : v.videoUrl,
-      thumbnail: v.storedThumb ? `/api/media/${v.storedThumb}` : v.thumbnail,
+      videoUrl: v.r2Key
+        ? getPublicObjectUrl(v.r2Key) || `/api/stream/${v.id}`
+        : v.storedFile
+          ? `/api/stream/${v.id}`
+          : v.videoUrl,
+      thumbnail: v.r2ThumbKey
+        ? getPublicObjectUrl(v.r2ThumbKey) || `/api/media-r2/${encodeURIComponent(v.r2ThumbKey)}`
+        : v.storedThumb
+          ? `/api/media/${v.storedThumb}`
+          : v.thumbnail,
     })),
     channels: db.channels.map((ch) => ({
       ...ch,
-      avatar: ch.storedAvatar ? `/api/media/${ch.storedAvatar}` : ch.avatar,
-      banner: ch.storedBanner ? `/api/media/${ch.storedBanner}` : ch.banner,
+      avatar: ch.r2AvatarKey
+        ? getPublicObjectUrl(ch.r2AvatarKey) || `/api/media-r2/${encodeURIComponent(ch.r2AvatarKey)}`
+        : ch.storedAvatar
+          ? `/api/media/${ch.storedAvatar}`
+          : ch.avatar,
+      banner: ch.r2BannerKey
+        ? getPublicObjectUrl(ch.r2BannerKey) || `/api/media-r2/${encodeURIComponent(ch.r2BannerKey)}`
+        : ch.storedBanner
+          ? `/api/media/${ch.storedBanner}`
+          : ch.banner,
     })),
     comments: db.comments,
     communityPosts: db.communityPosts,
     pollVotes: db.pollVotes,
     playlists: db.playlists,
   });
+});
+
+// ---- Redirect helper for private R2 images (when R2_PUBLIC_URL isn't set) ----
+app.get('/api/media-r2/:encodedKey', async (req, res) => {
+  if (!R2_ENABLED) return res.status(404).end();
+  try {
+    const key = decodeURIComponent(req.params.encodedKey);
+    const url = await createPresignedGetUrl(key, 3600);
+    res.redirect(302, url);
+  } catch {
+    res.status(404).end();
+  }
 });
 
 // ---- Upload Video (ANY format!) + Optional Thumbnail ----
@@ -359,14 +436,17 @@ app.post(
       if (!title) {
         return res.status(400).json({ error: 'Title is required.' });
       }
-      if (!videoFile && !body.videoUrl) {
-        return res.status(400).json({ error: 'Provide a video file or a direct video URL.' });
+      const r2Key = body.r2Key ? String(body.r2Key).trim() : undefined;
+      const r2ThumbKey = body.r2ThumbKey ? String(body.r2ThumbKey).trim() : undefined;
+      if (!videoFile && !body.videoUrl && !r2Key) {
+        return res.status(400).json({ error: 'Provide a video file, R2 upload key, or a direct video URL.' });
       }
 
       const id = `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       let storedFile = videoFile ? videoFile.filename : undefined;
       let storedThumb = thumbFile ? thumbFile.filename : undefined;
-      let ext = videoFile ? safeExt(videoFile.originalname) : '';
+      let originalName = videoFile?.originalname || (body.fileName ? String(body.fileName) : '');
+      let ext = originalName ? safeExt(originalName) : '';
       let durationSec = Number(body.durationSec || 0);
       let isShort = String(body.isShort) === 'true';
       let transcoding = false;
@@ -436,14 +516,30 @@ app.post(
         id,
         title,
         channelId: ownerId,
-        thumbnail: storedThumb ? `/api/media/${storedThumb}` : '',
+        thumbnail: r2ThumbKey
+          ? getPublicObjectUrl(r2ThumbKey) || `/api/media-r2/${encodeURIComponent(r2ThumbKey)}`
+          : storedThumb
+            ? `/api/media/${storedThumb}`
+            : '',
         storedThumb,
-        videoUrl: storedFile ? `/api/stream/${id}` : String(body.videoUrl || '').trim(),
+        r2ThumbKey,
+        videoUrl: r2Key
+          ? getPublicObjectUrl(r2Key) || `/api/stream/${id}`
+          : storedFile
+            ? `/api/stream/${id}`
+            : String(body.videoUrl || '').trim(),
         storedFile,
-        videoMime: videoFile ? MIME_BY_EXT[ext] || videoFile.mimetype || 'application/octet-stream' : undefined,
+        r2Key,
+        videoMime: videoFile
+          ? MIME_BY_EXT[ext] || videoFile.mimetype || 'application/octet-stream'
+          : body.videoMime
+            ? String(body.videoMime)
+            : ext
+              ? MIME_BY_EXT[ext]
+              : undefined,
         originalFormat: ext ? ext.replace('.', '').toUpperCase() : undefined,
-        fileName: videoFile?.originalname,
-        fileSizeBytes: videoFile?.size,
+        fileName: originalName || undefined,
+        fileSizeBytes: videoFile?.size ?? (body.fileSizeBytes ? Number(body.fileSizeBytes) : undefined),
         durationSec,
         durationText: durationSec > 0 ? formatTime(durationSec) : isShort ? 'Short' : 'Video',
         views: 0,
@@ -457,7 +553,7 @@ app.post(
         likes: 0,
         isNew: true,
         isShort,
-        isLocalUpload: Boolean(videoFile),
+        isLocalUpload: Boolean(videoFile || r2Key),
         transcoding,
         chapters: Array.isArray(chapters) && chapters.length ? chapters : undefined,
         ambientColors: ['#be123c', '#0f172a'],
@@ -481,10 +577,23 @@ app.post(
   }
 );
 
-// ---- HTTP Range Video Streaming (206 Partial Content) ----
-app.get('/api/stream/:id', (req, res) => {
+// ---- HTTP Range Video Streaming (Cloudflare R2 redirect OR local disk 206 Partial Content) ----
+app.get('/api/stream/:id', async (req, res) => {
   const video = db.videos.find((v) => v.id === req.params.id);
-  if (!video || !video.storedFile) {
+  if (!video) return res.status(404).json({ error: 'Video not found' });
+
+  if (video.r2Key && R2_ENABLED) {
+    const pub = getPublicObjectUrl(video.r2Key);
+    if (pub) return res.redirect(302, pub);
+    try {
+      const signed = await createPresignedGetUrl(video.r2Key, 3600);
+      return res.redirect(302, signed);
+    } catch {
+      return res.status(502).json({ error: 'Failed to sign R2 stream URL' });
+    }
+  }
+
+  if (!video.storedFile) {
     return res.status(404).json({ error: 'Video file not found' });
   }
   const filePath = path.join(VIDEOS_DIR, path.basename(video.storedFile));
@@ -523,10 +632,19 @@ app.get('/api/stream/:id', (req, res) => {
   }
 });
 
-// ---- Download Original Video File (fallback for exotic formats) ----
-app.get('/api/download/:id', (req, res) => {
+// ---- Download Original Video File ----
+app.get('/api/download/:id', async (req, res) => {
   const video = db.videos.find((v) => v.id === req.params.id);
-  if (!video || !video.storedFile) return res.status(404).json({ error: 'Not found' });
+  if (!video) return res.status(404).json({ error: 'Not found' });
+  if (video.r2Key && R2_ENABLED) {
+    try {
+      const signed = await createPresignedGetUrl(video.r2Key, 3600, video.fileName || path.basename(video.r2Key));
+      return res.redirect(302, signed);
+    } catch {
+      return res.status(502).json({ error: 'Failed to sign download URL' });
+    }
+  }
+  if (!video.storedFile) return res.status(404).json({ error: 'Not found' });
   const filePath = path.join(VIDEOS_DIR, path.basename(video.storedFile));
   if (!fs.existsSync(filePath)) return res.status(404).json({ error: 'Missing on disk' });
   res.download(filePath, video.fileName || video.storedFile);
@@ -544,10 +662,12 @@ app.get('/api/media/:filename', (req, res) => {
 });
 
 // ---- Delete Video ----
-app.delete('/api/videos/:id', (req, res) => {
+app.delete('/api/videos/:id', async (req, res) => {
   const idx = db.videos.findIndex((v) => v.id === req.params.id);
   if (idx === -1) return res.status(404).json({ error: 'Video not found' });
   const [target] = db.videos.splice(idx, 1);
+  if (target.r2Key && R2_ENABLED) await deleteR2Object(target.r2Key);
+  if (target.r2ThumbKey && R2_ENABLED) await deleteR2Object(target.r2ThumbKey);
   if (target.storedFile) {
     const p = path.join(VIDEOS_DIR, path.basename(target.storedFile));
     if (fs.existsSync(p)) fs.unlinkSync(p);
@@ -644,34 +764,58 @@ app.put(
     { name: 'avatar', maxCount: 1 },
     { name: 'banner', maxCount: 1 },
   ]),
-  (req, res) => {
-    const ch = db.channels.find((c) => c.id === req.params.id);
-    if (!ch) return res.status(404).json({ error: 'Channel not found' });
-    const files = req.files || {};
-    const body = req.body || {};
+  (req, res, next) => {
+    Promise.resolve(
+      (async () => {
+        const ch = db.channels.find((c) => c.id === req.params.id);
+        if (!ch) return res.status(404).json({ error: 'Channel not found' });
+        const files = req.files || {};
+        const body = req.body || {};
 
-    if (body.name) ch.name = String(body.name).trim();
-    if (body.handle) ch.handle = String(body.handle).trim().replace(/^@/, '').toLowerCase();
-    if (body.description !== undefined) ch.description = String(body.description).trim();
+        if (body.name) ch.name = String(body.name).trim();
+        if (body.handle) ch.handle = String(body.handle).trim().replace(/^@/, '').toLowerCase();
+        if (body.description !== undefined) ch.description = String(body.description).trim();
 
-    if (files.avatar?.[0]) {
-      if (ch.storedAvatar) {
-        const old = path.join(MEDIA_DIR, path.basename(ch.storedAvatar));
-        if (fs.existsSync(old)) fs.unlink(old, () => {});
+        if (files.avatar?.[0]) {
+      if (R2_ENABLED) {
+        const key = `media/avatar-${ch.id}-${Date.now()}${safeExt(files.avatar[0].originalname)}`;
+        const buf = fs.readFileSync(files.avatar[0].path);
+        await putBufferToR2(key, buf, files.avatar[0].mimetype);
+        fs.unlink(files.avatar[0].path, () => {});
+        if (ch.r2AvatarKey) await deleteR2Object(ch.r2AvatarKey);
+        ch.r2AvatarKey = key;
+        ch.avatar = getPublicObjectUrl(key) || `/api/media-r2/${encodeURIComponent(key)}`;
+      } else {
+        if (ch.storedAvatar) {
+          const old = path.join(MEDIA_DIR, path.basename(ch.storedAvatar));
+          if (fs.existsSync(old)) fs.unlink(old, () => {});
+        }
+        ch.storedAvatar = files.avatar[0].filename;
+        ch.avatar = `/api/media/${ch.storedAvatar}`;
       }
-      ch.storedAvatar = files.avatar[0].filename;
-      ch.avatar = `/api/media/${ch.storedAvatar}`;
     }
     if (files.banner?.[0]) {
-      if (ch.storedBanner) {
-        const old = path.join(MEDIA_DIR, path.basename(ch.storedBanner));
-        if (fs.existsSync(old)) fs.unlink(old, () => {});
+      if (R2_ENABLED) {
+        const key = `media/banner-${ch.id}-${Date.now()}${safeExt(files.banner[0].originalname)}`;
+        const buf = fs.readFileSync(files.banner[0].path);
+        await putBufferToR2(key, buf, files.banner[0].mimetype);
+        fs.unlink(files.banner[0].path, () => {});
+        if (ch.r2BannerKey) await deleteR2Object(ch.r2BannerKey);
+        ch.r2BannerKey = key;
+        ch.banner = getPublicObjectUrl(key) || `/api/media-r2/${encodeURIComponent(key)}`;
+      } else {
+        if (ch.storedBanner) {
+          const old = path.join(MEDIA_DIR, path.basename(ch.storedBanner));
+          if (fs.existsSync(old)) fs.unlink(old, () => {});
+        }
+        ch.storedBanner = files.banner[0].filename;
+        ch.banner = `/api/media/${ch.storedBanner}`;
       }
-      ch.storedBanner = files.banner[0].filename;
-      ch.banner = `/api/media/${ch.storedBanner}`;
     }
     writeDb(db);
     res.json(ch);
+      })()
+    ).catch(next);
   }
 );
 
@@ -722,21 +866,28 @@ if (fs.existsSync(DIST_DIR)) {
   HAS_FFMPEG = await checkCommand('ffmpeg');
   HAS_FFPROBE = await checkCommand('ffprobe');
 
+  if (R2_ENABLED) {
+    const r2Db = await loadDbFromR2();
+    if (r2Db) {
+      db = { ...makeDefaultDb(), ...r2Db };
+      console.log(`[r2] Hydrated meta/db.json (${db.videos.length} videos, ${db.channels.length} channels)`);
+    } else {
+      await saveDbToR2(db).catch(() => {});
+      console.log('[r2] Initialized new meta/db.json in Cloudflare R2');
+    }
+  }
+
   app.listen(PORT, '0.0.0.0', () => {
     const lans = getLanAddresses();
     console.log('\n========================================================');
-    console.log('  YouTube REA Clone — PC Storage & Streaming Server LIVE');
+    console.log('  utube-hub — Unified Video Platform Server LIVE');
     console.log('========================================================');
-    console.log(`  Local URL    : http://localhost:${PORT}`);
-    if (lans.length > 0) {
-      console.log(`  Wi-Fi / LAN  : http://${lans[0]}:${PORT}`);
-    }
-    console.log(`  Storage Dir  : ${STORAGE_DIR}`);
+    console.log(`  URL          : http://localhost:${PORT}`);
+    if (lans.length > 0) console.log(`  Wi-Fi / LAN  : http://${lans[0]}:${PORT}`);
+    console.log(`  Storage Mode : ${R2_ENABLED ? `Cloudflare R2 (bucket: ${R2_BUCKET})` : `Local Disk (${STORAGE_DIR})`}`);
+    console.log(`  Public CDN   : ${R2_PUBLIC_BASE || 'Presigned redirect mode'}`);
     console.log(`  Videos Saved : ${db.videos.length}`);
-    console.log(`  FFmpeg       : ${HAS_FFMPEG ? 'YES (auto-transcodes MKV/AVI/MOV/FLV -> MP4)' : 'Not installed (stores & streams any format natively)'}`);
-    console.log('--------------------------------------------------------');
-    console.log('  To share publicly with ANYONE on the internet:');
-    console.log(`    npx --yes cloudflared tunnel --url http://localhost:${PORT}`);
+    console.log(`  FFmpeg       : ${HAS_FFMPEG ? 'YES' : 'Not installed'}`);
     console.log('========================================================\n');
   });
 })();

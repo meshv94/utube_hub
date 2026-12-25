@@ -6,6 +6,9 @@ const SERVER_KEY = 'yt_rea_server_url_v1';
 export interface ServerHealth {
   ok: boolean;
   mode: string;
+  r2Enabled?: boolean;
+  r2Bucket?: string | null;
+  r2PublicUrlConfigured?: boolean;
   storageDir: string;
   videoCount: number;
   channelCount: number;
@@ -105,5 +108,47 @@ export function uploadWithProgress<T = unknown>(
     };
     xhr.onerror = () => reject(new Error('Network error while uploading to server.'));
     xhr.send(formData);
+  });
+}
+
+export async function requestR2Presign(
+  base: string,
+  filename: string,
+  contentType: string,
+  kind: 'videos' | 'media' = 'videos'
+): Promise<{ key: string; uploadUrl: string; contentType: string; publicUrl: string }> {
+  const res = await fetch(apiUrl(base, '/api/r2/presign'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filename, contentType, kind }),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}));
+    throw new Error(err?.error || 'Could not prepare cloud upload URL.');
+  }
+  return res.json();
+}
+
+export function putFileToPresignedUrl(
+  uploadUrl: string,
+  file: Blob,
+  contentType: string,
+  onProgress?: (pct: number) => void
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl);
+    if (contentType) xhr.setRequestHeader('Content-Type', contentType);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && onProgress) {
+        onProgress(Math.min(100, Math.round((ev.loaded / ev.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) resolve();
+      else reject(new Error(`Cloud storage upload failed (${xhr.status}). Check R2 bucket CORS policy.`));
+    };
+    xhr.onerror = () => reject(new Error('Network/CORS error uploading to Cloudflare R2. Make sure R2 CORS allows PUT from this origin.'));
+    xhr.send(file);
   });
 }
