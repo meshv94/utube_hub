@@ -11,9 +11,12 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const ROOT_DIR = path.resolve(__dirname, '..');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
+const DEFAULT_WINDOWS_STORAGE = 'D:\\utube-storage';
 const STORAGE_DIR = process.env.STORAGE_DIR
   ? path.resolve(process.env.STORAGE_DIR)
-  : path.join(__dirname, 'storage');
+  : process.platform === 'win32' && fs.existsSync('D:\\')
+    ? DEFAULT_WINDOWS_STORAGE
+    : path.join(__dirname, 'storage');
 const VIDEOS_DIR = path.join(STORAGE_DIR, 'videos');
 const MEDIA_DIR = path.join(STORAGE_DIR, 'media');
 const DB_PATH = path.join(STORAGE_DIR, 'db.json');

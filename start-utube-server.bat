@@ -1,6 +1,8 @@
 @echo off
-title utube-hub PC Storage & Streaming Server
+title utube-hub PC Storage & Streaming Server (D:\utube-storage)
 cd /d "%~dp0"
+
+set STORAGE_DIR=D:\utube-storage
 
 if not exist "dist\index.html" (
   echo Building frontend first...
@@ -8,7 +10,7 @@ if not exist "dist\index.html" (
 )
 
 :loop
-echo Starting utube-hub server on http://localhost:4000 ...
+echo Starting utube-hub server on http://localhost:4000 (storage: %STORAGE_DIR%) ...
 node server\index.mjs
 echo.
 echo Server exited. Restarting in 3 seconds... (Press Ctrl+C to stop)
