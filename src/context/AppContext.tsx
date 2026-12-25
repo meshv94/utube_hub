@@ -24,8 +24,6 @@ import {
   apiUrl,
   checkServerHealth,
   getSavedServerUrl,
-  putFileToPresignedUrl,
-  requestR2Presign,
   setSavedServerUrl,
   uploadWithProgress,
   type ServerHealth,
@@ -245,8 +243,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   serverUrlRef.current = serverUrl;
   const serverConnectedRef = useRef(serverConnected);
   serverConnectedRef.current = serverConnected;
-  const serverHealthRef = useRef(serverHealth);
-  serverHealthRef.current = serverHealth;
 
   const [guideExpanded, setGuideExpanded] = useState<boolean>(() => window.innerWidth >= 1320);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -852,64 +848,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
 
-        // Fast path: Direct browser -> Cloudflare R2 upload (0 bytes through Render!)
-        if (serverHealthRef.current?.r2Enabled && data.videoFile) {
-          const videoContentType = data.videoFile.type || 'application/octet-stream';
-          const videoPresign = await requestR2Presign(
-            serverUrlRef.current,
-            data.videoFile.name,
-            videoContentType,
-            'videos'
-          );
-          await putFileToPresignedUrl(
-            videoPresign.uploadUrl,
-            data.videoFile,
-            videoPresign.contentType,
-            (pct) => data.onProgress?.(Math.min(92, pct))
-          );
-
-          let r2ThumbKey: string | undefined;
-          if (thumbToSend) {
-            const tName = data.thumbnailFile?.name || 'thumb.jpg';
-            const tType = thumbToSend.type || 'image/jpeg';
-            const thumbPresign = await requestR2Presign(serverUrlRef.current, tName, tType, 'media');
-            await putFileToPresignedUrl(thumbPresign.uploadUrl, thumbToSend, thumbPresign.contentType);
-            r2ThumbKey = thumbPresign.key;
-          }
-          data.onProgress?.(98);
-
-          const res = await fetch(apiUrl(serverUrlRef.current, '/api/videos'), {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              title: data.title.trim(),
-              description: data.description.trim(),
-              category: data.category,
-              isShort: data.isShort,
-              channelId: ownerId,
-              uploaderName: state.user.name,
-              tags: data.tags ?? [],
-              chapters: data.chapters?.length ? data.chapters : undefined,
-              durationSec: probedDuration,
-              r2Key: videoPresign.key,
-              r2ThumbKey,
-              fileName: data.videoFile.name,
-              fileSizeBytes: data.videoFile.size,
-              videoMime: videoPresign.contentType,
-            }),
-          });
-          if (!res.ok) {
-            const err = await res.json().catch(() => ({}));
-            throw new Error(err?.error || 'Could not save video metadata.');
-          }
-          const created = (await res.json()) as Video;
-          data.onProgress?.(100);
-          await syncStateFromBase(serverUrlRef.current);
-          showToast(`Published "${created.title}" permanently to Cloudflare R2!`);
-          return created;
-        }
-
-        // Standard multipart upload (local disk fallback when R2 env vars aren't set yet)
+        // Direct upload to your PC storage server (supports any video format up to 10 GB)
         const fd = new FormData();
         fd.append('title', data.title.trim());
         fd.append('description', data.description.trim());
