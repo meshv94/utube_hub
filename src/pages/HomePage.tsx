@@ -83,11 +83,11 @@ export const HomePage: React.FC = () => {
             </div>
             <h3>
               {longVideos.length === 0
-                ? 'Your library is empty — upload your first video'
+                ? 'No videos uploaded yet — be the first!'
                 : `No videos in “${selectedCat}” yet`}
             </h3>
             <p style={{ maxWidth: 440, margin: '0 auto 20px' }}>
-              Upload real MP4, WebM, or MOV files from your device (saved persistently in IndexedDB) or paste a direct video URL.
+              Upload any video format (MP4, MKV, AVI, MOV, WebM, FLV, WMV) and everyone on this site can watch it immediately.
             </p>
             <button className="yt-pill-btn primary" onClick={() => setCreateModalOpen(true)}>
               <Upload size={16} /> Upload video

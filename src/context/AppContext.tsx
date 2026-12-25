@@ -827,7 +827,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     async (data: UploadVideoInput): Promise<Video> => {
       const ownerId = data.channelId ?? state.channels[0]?.id ?? state.user.channelId;
 
-      if (serverConnectedRef.current) {
+      if (!serverConnectedRef.current) {
+        const ok = await syncStateFromBase(serverUrlRef.current);
+        if (!ok) {
+          throw new Error('Server is starting up or unreachable. Please wait a few seconds and try again.');
+        }
+      }
+
+      {
         const fd = new FormData();
         fd.append('title', data.title.trim());
         fd.append('description', data.description.trim());
@@ -864,105 +871,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         await syncStateFromBase(serverUrlRef.current);
         showToast(
           created.transcoding
-            ? `Uploaded "${created.title}" — transcoding on PC server for all browsers!`
-            : `Uploaded "${created.title}" to PC server — visible to everyone!`
+            ? `Uploaded "${created.title}" — optimizing for all browsers!`
+            : `Published "${created.title}" — visible to everyone!`
         );
         return created;
       }
-
-      // Local IndexedDB fallback
-      const id = `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      let videoBlobKey: string | undefined;
-      let thumbnailBlobKey: string | undefined;
-      let videoUrl = data.videoUrl?.trim() ?? '';
-      let durationSec = 0;
-      let fallbackThumb = makeSvgThumb(
-        data.title,
-        data.isShort ? 'Short' : data.category,
-        '#0f172a',
-        '#be123c',
-        data.isShort ? 360 : 640,
-        data.isShort ? 640 : 360
-      );
-
-      if (data.videoFile) {
-        videoBlobKey = `video:${id}`;
-        await putMediaBlob(videoBlobKey, data.videoFile);
-        videoUrl = registerBlobUrl(videoBlobKey, data.videoFile);
-        data.onProgress?.(65);
-        try {
-          const probed = await probeVideoFile(data.videoFile);
-          durationSec = probed.durationSec;
-          if (!data.thumbnailFile && probed.posterBlob) {
-            thumbnailBlobKey = `thumb:${id}`;
-            await putMediaBlob(thumbnailBlobKey, probed.posterBlob);
-            fallbackThumb = registerBlobUrl(thumbnailBlobKey, probed.posterBlob);
-          }
-        } catch {
-          // ignore
-        }
-        data.onProgress?.(100);
-      }
-
-      if (data.thumbnailFile) {
-        thumbnailBlobKey = `thumb:${id}`;
-        await putMediaBlob(thumbnailBlobKey, data.thumbnailFile);
-        fallbackThumb = registerBlobUrl(thumbnailBlobKey, data.thumbnailFile);
-      }
-
-      const extMatch = data.videoFile?.name.match(/\.([a-z0-9]{1,8})$/i);
-      const newVideo: Video = {
-        id,
-        title: data.title.trim(),
-        channelId: ownerId,
-        thumbnail: fallbackThumb,
-        thumbnailBlobKey,
-        videoUrl,
-        videoBlobKey,
-        fileName: data.videoFile?.name,
-        fileSizeBytes: data.videoFile?.size,
-        originalFormat: extMatch?.[1]?.toUpperCase(),
-        durationSec,
-        durationText: durationSec > 0 ? formatTime(durationSec) : data.isShort ? 'Short' : 'Video',
-        views: 0,
-        viewsText: '0 views',
-        publishedAt: 'Just now',
-        publishedTimestamp: Date.now(),
-        uploadDate: 'today',
-        category: data.category,
-        description: data.description.trim(),
-        tags: (data.tags ?? []).map((t) => (t.startsWith('#') ? t : `#${t}`)),
-        likes: 0,
-        isNew: true,
-        isShort: data.isShort,
-        isLocalUpload: Boolean(data.videoFile),
-        chapters: data.chapters?.length ? data.chapters : undefined,
-        ambientColors: ['#be123c', '#0f172a'],
-      };
-
-      setState((s) => ({
-        ...s,
-        videos: [newVideo, ...s.videos],
-        channels: s.channels.map((ch) =>
-          ch.id === ownerId ? { ...ch, videoCount: ch.videoCount + 1 } : ch
-        ),
-        notifications: [
-          {
-            id: `n-${Date.now()}`,
-            channelId: ownerId,
-            videoId: newVideo.id,
-            text: `Saved locally (server offline): ${newVideo.title}`,
-            publishedAt: 'Just now',
-            read: false,
-          },
-          ...s.notifications,
-        ].slice(0, 20),
-      }));
-
-      showToast(`Saved "${newVideo.title}" locally (connect PC server to share publicly)`);
-      return newVideo;
     },
-    [registerBlobUrl, showToast, state.channels, state.user.channelId, state.user.name, syncStateFromBase]
+    [showToast, state.channels, state.user.channelId, state.user.name, syncStateFromBase]
   );
 
   const deleteVideo = useCallback(

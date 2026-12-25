@@ -12,8 +12,6 @@ import {
   Film,
   Image as ImageIcon,
   Trash2,
-  HardDrive,
-  RefreshCw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { CATEGORIES } from '../data/seed';
@@ -47,13 +45,6 @@ export const GlobalModals: React.FC = () => {
     setCreateModalOpen,
     profileModalOpen,
     setProfileModalOpen,
-    serverModalOpen,
-    setServerModalOpen,
-    serverUrl,
-    serverHealth,
-    serverConnected,
-    connectToServer,
-    refreshFromServer,
     playlists,
     toggleSaveToPlaylist,
     createPlaylist,
@@ -98,13 +89,6 @@ export const GlobalModals: React.FC = () => {
   const [uploadError, setUploadError] = useState('');
   const videoInputRef = useRef<HTMLInputElement>(null);
   const thumbInputRef = useRef<HTMLInputElement>(null);
-
-  // PC Storage Server modal state
-  const [srvInput, setSrvInput] = useState(serverUrl);
-  const [srvChecking, setSrvChecking] = useState(false);
-  useEffect(() => {
-    if (serverModalOpen) setSrvInput(serverUrl);
-  }, [serverModalOpen, serverUrl]);
 
   // Edit Channel / Profile state
   const myChannel = channels.find((c) => c.id === user.channelId) ?? channels[0];
@@ -396,8 +380,10 @@ export const GlobalModals: React.FC = () => {
                   clearUploadForm();
                   setCreateModalOpen(false);
                   navigate(created.isShort ? `/shorts/${created.id}` : `/watch?v=${created.id}`);
-                } catch {
-                  setUploadError('Failed to save media to browser storage. Try a smaller file or free up disk space.');
+                } catch (err) {
+                  setUploadError(
+                    err instanceof Error ? err.message : 'Upload failed. Please try again.'
+                  );
                   setPublishing(false);
                 }
               }}
@@ -452,10 +438,7 @@ export const GlobalModals: React.FC = () => {
                         </div>
                         <div style={{ fontWeight: 600, fontSize: 15 }}>Drag and drop video file to upload</div>
                         <div style={{ fontSize: 12, color: 'var(--yt-text-secondary)', marginTop: 4 }}>
-                          Any format (MP4, MKV, AVI, MOV, WebM, FLV, WMV) •{' '}
-                          {serverConnected
-                            ? 'Saves to your PC storage server — visible to ALL users!'
-                            : 'Local mode (connect PC server to share with everyone)'}
+                          Any format (MP4, MKV, AVI, MOV, WebM, FLV, WMV) • Shared with all viewers
                         </div>
                         <button type="button" className="yt-pill-btn primary" style={{ marginTop: 14 }}>
                           Select file
@@ -570,7 +553,7 @@ export const GlobalModals: React.FC = () => {
               {publishing && (
                 <div style={{ marginBottom: 14 }}>
                   <div className="yt-row" style={{ justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
-                    <span>{serverConnected ? 'Uploading to PC Storage Server…' : 'Saving to browser storage…'}</span>
+                    <span>Uploading video…</span>
                     <strong>{uploadPct}%</strong>
                   </div>
                   <div style={{ height: 6, borderRadius: 999, background: 'var(--yt-bg-surface)', overflow: 'hidden' }}>
@@ -768,126 +751,6 @@ export const GlobalModals: React.FC = () => {
                 </div>
               </div>
             </form>
-          </div>
-        </div>
-      )}
-
-      {/* PC Storage Server Modal */}
-      {serverModalOpen && (
-        <div className="yt-modal-backdrop" onClick={() => setServerModalOpen(false)}>
-          <div className="yt-modal yt-modal-wide" onClick={(e) => e.stopPropagation()}>
-            <div className="yt-modal-head">
-              <h3 className="yt-row" style={{ gap: 8 }}>
-                <HardDrive size={20} /> PC Storage & Streaming Server
-              </h3>
-              <button className="yt-icon-btn" onClick={() => setServerModalOpen(false)} aria-label="Close">
-                <X size={20} />
-              </button>
-            </div>
-
-            <div
-              style={{
-                padding: 14,
-                borderRadius: 12,
-                background: 'var(--yt-bg-surface)',
-                marginBottom: 16,
-                border: `1px solid ${serverConnected ? 'rgba(34,197,94,0.45)' : 'rgba(245,158,11,0.4)'}`,
-              }}
-            >
-              <div className="yt-row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                <span className="yt-row" style={{ fontWeight: 700, gap: 8 }}>
-                  <span
-                    style={{
-                      width: 10,
-                      height: 10,
-                      borderRadius: '50%',
-                      background: serverConnected ? '#22c55e' : '#f59e0b',
-                    }}
-                  />
-                  {serverConnected ? 'Connected — Shared Global Storage Active' : 'Offline — Using Local Browser Mode'}
-                </span>
-                <button
-                  type="button"
-                  className="yt-pill-btn"
-                  style={{ height: 30, fontSize: 12 }}
-                  onClick={() => refreshFromServer()}
-                >
-                  <RefreshCw size={14} /> Refresh
-                </button>
-              </div>
-              {serverConnected && serverHealth ? (
-                <div style={{ fontSize: 12, color: 'var(--yt-text-secondary)', lineHeight: 1.7 }}>
-                  <div>Videos stored on PC: <strong>{serverHealth.videoCount}</strong> • Disk used: <strong>{formatBytes(serverHealth.usedBytes)}</strong></div>
-                  <div>Folder: <code>{serverHealth.storageDir}</code></div>
-                  <div>FFmpeg auto-transcode: <strong>{serverHealth.ffmpeg ? 'Enabled' : 'Not installed (streams original formats)'}</strong></div>
-                </div>
-              ) : (
-                <div style={{ fontSize: 12, color: 'var(--yt-text-secondary)' }}>
-                  Start the server on your PC so uploads from any user are saved to your disk and streamed to everyone.
-                </div>
-              )}
-            </div>
-
-            <form
-              onSubmit={async (e) => {
-                e.preventDefault();
-                setSrvChecking(true);
-                await connectToServer(srvInput);
-                setSrvChecking(false);
-              }}
-            >
-              <div className="yt-field">
-                <label>PC Server / Tunnel URL (leave blank for same-origin)</label>
-                <div className="yt-row">
-                  <input
-                    className="yt-input"
-                    placeholder="http://localhost:4000 or https://xxxx.trycloudflare.com"
-                    value={srvInput}
-                    onChange={(e) => setSrvInput(e.target.value)}
-                  />
-                  <button type="submit" className="yt-pill-btn primary" disabled={srvChecking}>
-                    {srvChecking ? 'Checking…' : 'Connect'}
-                  </button>
-                </div>
-              </div>
-            </form>
-
-            {serverUrl && (
-              <div className="yt-field">
-                <label>1-Click Share Link (auto-connects any viewer to your PC server)</label>
-                <div className="yt-row">
-                  <input
-                    className="yt-input"
-                    readOnly
-                    value={`${window.location.origin}/?server=${encodeURIComponent(serverUrl)}`}
-                  />
-                  <button
-                    type="button"
-                    className="yt-pill-btn"
-                    onClick={async () => {
-                      await navigator.clipboard.writeText(
-                        `${window.location.origin}/?server=${encodeURIComponent(serverUrl)}`
-                      ).catch(() => {});
-                      showToast('Share link copied!');
-                    }}
-                  >
-                    <Copy size={15} /> Copy
-                  </button>
-                </div>
-              </div>
-            )}
-
-            <div style={{ padding: 12, borderRadius: 10, background: 'var(--yt-bg-base)', border: '1px solid var(--yt-border)', fontSize: 12 }}>
-              <div style={{ fontWeight: 700, marginBottom: 6 }}>Run on your PC (PowerShell):</div>
-              <div style={{ marginBottom: 4, color: 'var(--yt-text-secondary)' }}>1. Start storage & streaming server:</div>
-              <code style={{ display: 'block', padding: '6px 8px', background: 'var(--yt-bg-surface)', borderRadius: 6, marginBottom: 8 }}>
-                npm run build; npm run server
-              </code>
-              <div style={{ marginBottom: 4, color: 'var(--yt-text-secondary)' }}>2. Expose publicly to anyone for free (new terminal):</div>
-              <code style={{ display: 'block', padding: '6px 8px', background: 'var(--yt-bg-surface)', borderRadius: 6 }}>
-                npx --yes cloudflared tunnel --url http://localhost:4000
-              </code>
-            </div>
           </div>
         </div>
       )}

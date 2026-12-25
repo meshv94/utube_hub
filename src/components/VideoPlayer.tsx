@@ -347,8 +347,8 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
             </div>
             <p style={{ fontSize: 13, color: '#bbb', maxWidth: 440 }}>
               {video.transcoding
-                ? 'FFmpeg is transcoding this file to MP4 (H.264/AAC) for universal browser streaming. It will refresh automatically once ready.'
-                : 'Install FFmpeg on the PC server to auto-transcode MKV/AVI/FLV/WMV/MOV into streamable MP4, or download the original file to watch in VLC.'}
+                ? 'Converting this video to MP4 for universal browser playback. It will play automatically once ready.'
+                : 'This video format cannot be decoded directly in the browser. You can download the original file to watch it in VLC or any media player.'}
             </p>
             {downloadSrc && (
               <a href={downloadSrc} className="yt-pill-btn primary" download>
