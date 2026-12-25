@@ -14,6 +14,7 @@ import {
   LogOut,
   LogIn,
   ShieldCheck,
+  HardDrive,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { YouTubeLogo } from './YouTubeLogo';
@@ -36,6 +37,8 @@ export const Masthead: React.FC = () => {
     toggleSignIn,
     setCreateModalOpen,
     setProfileModalOpen,
+    setServerModalOpen,
+    serverConnected,
     resolveThumbUrl,
     showToast,
   } = useApp();
@@ -257,6 +260,25 @@ export const Masthead: React.FC = () => {
         </div>
 
         <div className="yt-masthead-end">
+          <button
+            className="yt-create-btn"
+            onClick={() => setServerModalOpen(true)}
+            title={serverConnected ? 'Connected to PC Storage Server' : 'Server offline — click to connect PC storage'}
+            aria-label="PC Storage Server"
+          >
+            <span
+              style={{
+                width: 8,
+                height: 8,
+                borderRadius: '50%',
+                background: serverConnected ? '#22c55e' : '#f59e0b',
+                display: 'inline-block',
+              }}
+            />
+            <HardDrive size={15} />
+            <span style={{ fontSize: 12 }}>{serverConnected ? 'PC Live' : 'Local'}</span>
+          </button>
+
           <button
             className="yt-icon-btn"
             aria-label="Toggle theme"

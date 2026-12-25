@@ -20,6 +20,14 @@ import {
   probeVideoFile,
   putMediaBlob,
 } from '../utils/mediaDb';
+import {
+  apiUrl,
+  checkServerHealth,
+  getSavedServerUrl,
+  setSavedServerUrl,
+  uploadWithProgress,
+  type ServerHealth,
+} from '../utils/api';
 
 interface Toast {
   id: string;
@@ -43,6 +51,7 @@ export interface UploadVideoInput {
   videoUrl?: string;
   thumbnailFile?: File | null;
   chapters?: Chapter[];
+  onProgress?: (pct: number) => void;
 }
 
 interface AppState {
@@ -124,7 +133,6 @@ function createDefaultState(): AppState {
 
 function loadState(): AppState {
   try {
-    // Purge legacy v1 mock/test data if present
     localStorage.removeItem(OLD_STORAGE_KEY);
     const raw = localStorage.getItem(STORAGE_KEY);
     if (!raw) return createDefaultState();
@@ -148,6 +156,11 @@ function loadState(): AppState {
 
 interface AppContextValue extends AppState {
   mediaReady: boolean;
+  serverUrl: string;
+  serverHealth: ServerHealth | null;
+  serverConnected: boolean;
+  connectToServer: (url: string) => Promise<boolean>;
+  refreshFromServer: () => Promise<boolean>;
   guideExpanded: boolean;
   setGuideExpanded: (v: boolean) => void;
   toggleGuide: () => void;
@@ -198,6 +211,7 @@ interface AppContextValue extends AppState {
   getChannel: (id: string) => Channel | undefined;
   getVideo: (id: string) => Video | undefined;
   resolveMediaUrl: (video: Video) => string;
+  resolveDownloadUrl: (video: Video) => string | null;
   resolveThumbUrl: (video: Video) => string;
   resolveChannelAvatar: (ch?: Channel) => string;
   resolveChannelBanner: (ch?: Channel) => string;
@@ -209,6 +223,8 @@ interface AppContextValue extends AppState {
   setCreateModalOpen: (v: boolean) => void;
   profileModalOpen: boolean;
   setProfileModalOpen: (v: boolean) => void;
+  serverModalOpen: boolean;
+  setServerModalOpen: (v: boolean) => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -219,6 +235,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [mediaReady, setMediaReady] = useState(false);
   const mediaUrlsRef = useRef<Record<string, string>>({});
 
+  // Shared PC Storage Server connection
+  const [serverUrl, setServerUrl] = useState<string>(getSavedServerUrl);
+  const [serverHealth, setServerHealth] = useState<ServerHealth | null>(null);
+  const serverConnected = Boolean(serverHealth?.ok);
+  const serverUrlRef = useRef(serverUrl);
+  serverUrlRef.current = serverUrl;
+  const serverConnectedRef = useRef(serverConnected);
+  serverConnectedRef.current = serverConnected;
+
   const [guideExpanded, setGuideExpanded] = useState<boolean>(() => window.innerWidth >= 1320);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [miniplayer, setMiniplayer] = useState<MiniplayerState | null>(null);
@@ -227,68 +252,141 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [saveModalVideoId, setSaveModalVideoId] = useState<string | null>(null);
   const [createModalOpen, setCreateModalOpen] = useState(false);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
+  const [serverModalOpen, setServerModalOpen] = useState(false);
 
-  // Hydrate all IndexedDB blob keys into live Object URLs on mount
+  const showToast = useCallback((message: string) => {
+    const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    setToasts((prev) => [...prev.slice(-3), { id, message }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 3000);
+  }, []);
+
+  const syncStateFromBase = useCallback(async (base: string): Promise<boolean> => {
+    const health = await checkServerHealth(base);
+    if (!health) {
+      setServerHealth(null);
+      return false;
+    }
+    setServerHealth(health);
+    try {
+      const res = await fetch(apiUrl(base, '/api/state'));
+      if (!res.ok) return false;
+      const remote = (await res.json()) as {
+        videos: Video[];
+        channels: Channel[];
+        comments: Comment[];
+        communityPosts: CommunityPost[];
+        pollVotes: Record<string, string>;
+        playlists: Playlist[];
+      };
+      setState((s) => ({
+        ...s,
+        videos: remote.videos ?? [],
+        channels: remote.channels?.length ? remote.channels : s.channels,
+        comments: remote.comments ?? [],
+        communityPosts: remote.communityPosts ?? [],
+        pollVotes: remote.pollVotes ?? s.pollVotes,
+      }));
+      return true;
+    } catch {
+      return false;
+    }
+  }, []);
+
+  const refreshFromServer = useCallback(async () => {
+    return syncStateFromBase(serverUrlRef.current);
+  }, [syncStateFromBase]);
+
+  const connectToServer = useCallback(
+    async (rawUrl: string) => {
+      const clean = setSavedServerUrl(rawUrl);
+      setServerUrl(clean);
+      const ok = await syncStateFromBase(clean);
+      if (ok) {
+        showToast('Connected to PC Storage Server — shared library synced!');
+      } else {
+        showToast('Could not reach server URL. Make sure it is running.');
+      }
+      return ok;
+    },
+    [showToast, syncStateFromBase]
+  );
+
+  // Initial load: try PC Storage Server first; also hydrate any local IndexedDB blobs as fallback
   useEffect(() => {
     let cancelled = false;
-    async function hydrate() {
-      const keys = new Set<string>();
-      for (const v of state.videos) {
-        if (v.videoBlobKey) keys.add(v.videoBlobKey);
-        if (v.thumbnailBlobKey) keys.add(v.thumbnailBlobKey);
-      }
-      for (const ch of state.channels) {
-        if (ch.avatarBlobKey) keys.add(ch.avatarBlobKey);
-        if (ch.bannerBlobKey) keys.add(ch.bannerBlobKey);
-      }
-      if (state.user.avatarBlobKey) keys.add(state.user.avatarBlobKey);
-
-      const loaded: Record<string, string> = {};
-      for (const key of keys) {
-        if (mediaUrlsRef.current[key]) continue;
-        try {
-          const blob = await getMediaBlob(key);
-          if (blob && !cancelled) {
-            loaded[key] = URL.createObjectURL(blob);
-          }
-        } catch {
-          // ignore unreadable blob
+    async function init() {
+      const ok = await syncStateFromBase(serverUrl);
+      if (!ok && !cancelled) {
+        // Hydrate local IndexedDB fallback blobs
+        const keys = new Set<string>();
+        for (const v of state.videos) {
+          if (v.videoBlobKey) keys.add(v.videoBlobKey);
+          if (v.thumbnailBlobKey) keys.add(v.thumbnailBlobKey);
         }
-      }
-      if (!cancelled) {
-        if (Object.keys(loaded).length > 0) {
+        for (const ch of state.channels) {
+          if (ch.avatarBlobKey) keys.add(ch.avatarBlobKey);
+          if (ch.bannerBlobKey) keys.add(ch.bannerBlobKey);
+        }
+        if (state.user.avatarBlobKey) keys.add(state.user.avatarBlobKey);
+
+        const loaded: Record<string, string> = {};
+        for (const key of keys) {
+          if (mediaUrlsRef.current[key]) continue;
+          try {
+            const blob = await getMediaBlob(key);
+            if (blob && !cancelled) loaded[key] = URL.createObjectURL(blob);
+          } catch {
+            // ignore
+          }
+        }
+        if (!cancelled && Object.keys(loaded).length > 0) {
           mediaUrlsRef.current = { ...mediaUrlsRef.current, ...loaded };
           setMediaUrls({ ...mediaUrlsRef.current });
         }
-        setMediaReady(true);
       }
+      if (!cancelled) setMediaReady(true);
     }
-    hydrate();
+    init();
     return () => {
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  // Poll server gently every 12s when connected so uploads from OTHER users appear automatically!
+  useEffect(() => {
+    if (!serverConnected) return;
+    const id = window.setInterval(() => {
+      syncStateFromBase(serverUrlRef.current);
+    }, 12_000);
+    return () => window.clearInterval(id);
+  }, [serverConnected, syncStateFromBase]);
+
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', state.theme);
   }, [state.theme]);
 
-  // Persist metadata only (never blob: URLs)
   useEffect(() => {
+    // Only persist local fallback data when not backed by server, keeping prefs always
     try {
       const serializable: AppState = {
         ...state,
-        videos: state.videos.map((v) => ({
-          ...v,
-          videoUrl: v.videoBlobKey ? '' : v.videoUrl,
-          thumbnail: v.thumbnailBlobKey ? '' : v.thumbnail,
-        })),
-        channels: state.channels.map((ch) => ({
-          ...ch,
-          avatar: ch.avatarBlobKey ? '' : ch.avatar,
-          banner: ch.bannerBlobKey ? '' : ch.banner,
-        })),
+        videos: serverConnected
+          ? []
+          : state.videos.map((v) => ({
+              ...v,
+              videoUrl: v.videoBlobKey ? '' : v.videoUrl,
+              thumbnail: v.thumbnailBlobKey ? '' : v.thumbnail,
+            })),
+        channels: serverConnected
+          ? state.channels
+          : state.channels.map((ch) => ({
+              ...ch,
+              avatar: ch.avatarBlobKey ? '' : ch.avatar,
+              banner: ch.bannerBlobKey ? '' : ch.banner,
+            })),
         user: {
           ...state.user,
           avatar: state.user.avatarBlobKey ? '' : state.user.avatar,
@@ -298,7 +396,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {
       // ignore quota errors
     }
-  }, [state]);
+  }, [state, serverConnected]);
 
   const registerBlobUrl = useCallback((key: string, blob: Blob) => {
     if (mediaUrlsRef.current[key]) URL.revokeObjectURL(mediaUrlsRef.current[key]);
@@ -308,20 +406,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return url;
   }, []);
 
-  const showToast = useCallback((message: string) => {
-    const id = `t-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-    setToasts((prev) => [...prev.slice(-3), { id, message }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 2800);
-  }, []);
-
   const toggleGuide = useCallback(() => {
-    if (window.innerWidth < 1320) {
-      setDrawerOpen((v) => !v);
-    } else {
-      setGuideExpanded((v) => !v);
-    }
+    if (window.innerWidth < 1320) setDrawerOpen((v) => !v);
+    else setGuideExpanded((v) => !v);
   }, []);
 
   const toggleTheme = useCallback(() => {
@@ -336,9 +423,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         showToast(exists ? `Unsubscribed from ${ch?.name ?? 'channel'}` : `Subscribed to ${ch?.name ?? 'channel'}`);
         return {
           ...s,
-          subscriptions: exists
-            ? s.subscriptions.filter((id) => id !== channelId)
-            : [...s.subscriptions, channelId],
+          subscriptions: exists ? s.subscriptions.filter((id) => id !== channelId) : [...s.subscriptions, channelId],
         };
       });
     },
@@ -349,6 +434,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (videoId: string) => {
       setState((s) => {
         const liked = s.likedVideos.includes(videoId);
+        const delta = liked ? -1 : 1;
+        if (serverConnectedRef.current) {
+          fetch(apiUrl(serverUrlRef.current, `/api/videos/${videoId}/like`), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ delta }),
+          }).catch(() => {});
+        }
         const nextLiked = liked ? s.likedVideos.filter((id) => id !== videoId) : [videoId, ...s.likedVideos];
         const nextDisliked = s.dislikedVideos.filter((id) => id !== videoId);
         const nextPlaylists = s.playlists.map((pl) =>
@@ -436,36 +529,55 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (videoId: string, text: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
-      setState((s) => {
-        const avatar = s.user.avatarBlobKey ? mediaUrlsRef.current[s.user.avatarBlobKey] || s.user.avatar : s.user.avatar;
-        return {
-          ...s,
-          comments: [
-            {
-              id: `c-${Date.now()}`,
-              videoId,
-              author: s.user.name,
-              handle: s.user.handle,
-              avatar,
-              text: trimmed,
-              publishedAt: 'Just now',
-              timestamp: Date.now(),
-              likes: 0,
-              isMine: true,
-              isChannelOwner: true,
-              replies: [],
-            },
-            ...s.comments,
-          ],
-        };
-      });
+      if (serverConnectedRef.current) {
+        fetch(apiUrl(serverUrlRef.current, `/api/videos/${videoId}/comments`), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: trimmed,
+            author: state.user.name,
+            handle: state.user.handle,
+            avatar: state.user.avatar,
+          }),
+        })
+          .then((r) => r.json())
+          .then((created: Comment) => {
+            setState((s) => ({ ...s, comments: [{ ...created, isMine: true }, ...s.comments] }));
+            showToast('Comment posted for everyone');
+          })
+          .catch(() => showToast('Failed to post comment'));
+        return;
+      }
+      setState((s) => ({
+        ...s,
+        comments: [
+          {
+            id: `c-${Date.now()}`,
+            videoId,
+            author: s.user.name,
+            handle: s.user.handle,
+            avatar: s.user.avatar,
+            text: trimmed,
+            publishedAt: 'Just now',
+            timestamp: Date.now(),
+            likes: 0,
+            isMine: true,
+            isChannelOwner: true,
+            replies: [],
+          },
+          ...s.comments,
+        ],
+      }));
       showToast('Comment posted');
     },
-    [showToast]
+    [showToast, state.user.avatar, state.user.handle, state.user.name]
   );
 
   const deleteComment = useCallback(
     (commentId: string) => {
+      if (serverConnectedRef.current) {
+        fetch(apiUrl(serverUrlRef.current, `/api/comments/${commentId}`), { method: 'DELETE' }).catch(() => {});
+      }
       setState((s) => ({ ...s, comments: s.comments.filter((c) => c.id !== commentId) }));
       showToast('Comment deleted');
     },
@@ -476,6 +588,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (commentId: string, text: string) => {
       const trimmed = text.trim();
       if (!trimmed) return;
+      if (serverConnectedRef.current) {
+        fetch(apiUrl(serverUrlRef.current, `/api/comments/${commentId}/replies`), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            text: trimmed,
+            author: state.user.name,
+            handle: state.user.handle,
+            avatar: state.user.avatar,
+          }),
+        })
+          .then((r) => r.json())
+          .then((reply) => {
+            setState((s) => ({
+              ...s,
+              comments: s.comments.map((c) =>
+                c.id === commentId ? { ...c, replies: [...c.replies, reply] } : c
+              ),
+            }));
+            showToast('Reply added');
+          })
+          .catch(() => {});
+        return;
+      }
       setState((s) => ({
         ...s,
         comments: s.comments.map((c) =>
@@ -488,7 +624,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                     id: `r-${Date.now()}`,
                     author: s.user.name,
                     handle: s.user.handle,
-                    avatar: s.user.avatarBlobKey ? mediaUrlsRef.current[s.user.avatarBlobKey] || s.user.avatar : s.user.avatar,
+                    avatar: s.user.avatar,
                     text: trimmed,
                     publishedAt: 'Just now',
                     likes: 0,
@@ -500,7 +636,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       showToast('Reply added');
     },
-    [showToast]
+    [showToast, state.user.avatar, state.user.handle, state.user.name]
   );
 
   const toggleLikeComment = useCallback((commentId: string) => {
@@ -539,6 +675,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const incrementView = useCallback((videoId: string) => {
+    if (serverConnectedRef.current) {
+      fetch(apiUrl(serverUrlRef.current, `/api/videos/${videoId}/view`), { method: 'POST' })
+        .then((r) => r.json())
+        .then((data: { views: number; viewsText: string }) => {
+          setState((s) => ({
+            ...s,
+            videos: s.videos.map((v) =>
+              v.id === videoId ? { ...v, views: data.views, viewsText: data.viewsText } : v
+            ),
+          }));
+        })
+        .catch(() => {});
+      return;
+    }
     setState((s) => ({
       ...s,
       videos: s.videos.map((v) => {
@@ -598,6 +748,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const votePoll = useCallback((postId: string, optionId: string) => {
+    if (serverConnectedRef.current) {
+      fetch(apiUrl(serverUrlRef.current, `/api/posts/${postId}/vote`), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ optionId }),
+      })
+        .then((r) => r.json())
+        .then((updated: CommunityPost) => {
+          setState((s) => ({
+            ...s,
+            pollVotes: { ...s.pollVotes, [postId]: optionId },
+            communityPosts: s.communityPosts.map((p) => (p.id === postId ? updated : p)),
+          }));
+        })
+        .catch(() => {});
+      return;
+    }
     setState((s) => ({ ...s, pollVotes: { ...s.pollVotes, [postId]: optionId } }));
   }, []);
 
@@ -605,6 +772,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     (channelId: string, text: string, pollOptions?: string[]) => {
       const trimmed = text.trim();
       if (!trimmed) return;
+      if (serverConnectedRef.current) {
+        fetch(apiUrl(serverUrlRef.current, `/api/channels/${channelId}/posts`), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text: trimmed, pollOptions }),
+        })
+          .then((r) => r.json())
+          .then((post: CommunityPost) => {
+            setState((s) => ({ ...s, communityPosts: [post, ...s.communityPosts] }));
+            showToast('Post published for everyone');
+          })
+          .catch(() => {});
+        return;
+      }
       const cleanOpts = (pollOptions ?? [])
         .map((o) => o.trim())
         .filter(Boolean)
@@ -640,11 +821,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [showToast]
   );
 
+  // Real upload: stores on PC Storage Server when connected (visible to ALL users!),
+  // otherwise falls back cleanly to browser IndexedDB.
   const uploadVideo = useCallback(
     async (data: UploadVideoInput): Promise<Video> => {
-      const id = `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-      const ownerId = data.channelId ?? state.user.channelId;
+      const ownerId = data.channelId ?? state.channels[0]?.id ?? state.user.channelId;
 
+      if (serverConnectedRef.current) {
+        const fd = new FormData();
+        fd.append('title', data.title.trim());
+        fd.append('description', data.description.trim());
+        fd.append('category', data.category);
+        fd.append('isShort', String(data.isShort));
+        fd.append('channelId', ownerId);
+        fd.append('uploaderName', state.user.name);
+        fd.append('tags', JSON.stringify(data.tags ?? []));
+        if (data.chapters?.length) fd.append('chapters', JSON.stringify(data.chapters));
+
+        // Probe browser duration + auto-capture thumbnail if user didn't pick one
+        let thumbToSend: Blob | null = data.thumbnailFile ?? null;
+        if (data.videoFile) {
+          fd.append('video', data.videoFile, data.videoFile.name);
+          try {
+            const probed = await probeVideoFile(data.videoFile);
+            if (probed.durationSec > 0) fd.append('durationSec', String(probed.durationSec));
+            if (!thumbToSend && probed.posterBlob) thumbToSend = probed.posterBlob;
+          } catch {
+            // Non-native formats (e.g. MKV/AVI/FLV) still upload fine to PC server!
+          }
+        } else if (data.videoUrl) {
+          fd.append('videoUrl', data.videoUrl.trim());
+        }
+        if (thumbToSend) {
+          fd.append('thumbnail', thumbToSend, data.thumbnailFile?.name || 'thumb.jpg');
+        }
+
+        const created = await uploadWithProgress<Video>(
+          apiUrl(serverUrlRef.current, '/api/videos'),
+          fd,
+          data.onProgress
+        );
+        await syncStateFromBase(serverUrlRef.current);
+        showToast(
+          created.transcoding
+            ? `Uploaded "${created.title}" — transcoding on PC server for all browsers!`
+            : `Uploaded "${created.title}" to PC server — visible to everyone!`
+        );
+        return created;
+      }
+
+      // Local IndexedDB fallback
+      const id = `v-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
       let videoBlobKey: string | undefined;
       let thumbnailBlobKey: string | undefined;
       let videoUrl = data.videoUrl?.trim() ?? '';
@@ -662,7 +889,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         videoBlobKey = `video:${id}`;
         await putMediaBlob(videoBlobKey, data.videoFile);
         videoUrl = registerBlobUrl(videoBlobKey, data.videoFile);
-
+        data.onProgress?.(65);
         try {
           const probed = await probeVideoFile(data.videoFile);
           durationSec = probed.durationSec;
@@ -672,8 +899,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             fallbackThumb = registerBlobUrl(thumbnailBlobKey, probed.posterBlob);
           }
         } catch {
-          // continue without probed poster
+          // ignore
         }
+        data.onProgress?.(100);
       }
 
       if (data.thumbnailFile) {
@@ -682,6 +910,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         fallbackThumb = registerBlobUrl(thumbnailBlobKey, data.thumbnailFile);
       }
 
+      const extMatch = data.videoFile?.name.match(/\.([a-z0-9]{1,8})$/i);
       const newVideo: Video = {
         id,
         title: data.title.trim(),
@@ -692,6 +921,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         videoBlobKey,
         fileName: data.videoFile?.name,
         fileSizeBytes: data.videoFile?.size,
+        originalFormat: extMatch?.[1]?.toUpperCase(),
         durationSec,
         durationText: durationSec > 0 ? formatTime(durationSec) : data.isShort ? 'Short' : 'Video',
         views: 0,
@@ -721,7 +951,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: `n-${Date.now()}`,
             channelId: ownerId,
             videoId: newVideo.id,
-            text: `Published: ${newVideo.title}`,
+            text: `Saved locally (server offline): ${newVideo.title}`,
             publishedAt: 'Just now',
             read: false,
           },
@@ -729,14 +959,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ].slice(0, 20),
       }));
 
-      showToast(`Published "${newVideo.title}"`);
+      showToast(`Saved "${newVideo.title}" locally (connect PC server to share publicly)`);
       return newVideo;
     },
-    [registerBlobUrl, showToast, state.user.channelId]
+    [registerBlobUrl, showToast, state.channels, state.user.channelId, state.user.name, syncStateFromBase]
   );
 
   const deleteVideo = useCallback(
     async (videoId: string) => {
+      if (serverConnectedRef.current) {
+        await fetch(apiUrl(serverUrlRef.current, `/api/videos/${videoId}`), { method: 'DELETE' }).catch(() => {});
+        await syncStateFromBase(serverUrlRef.current);
+        if (miniplayer?.videoId === videoId) setMiniplayer(null);
+        showToast('Video deleted from PC server');
+        return;
+      }
+
       const target = state.videos.find((v) => v.id === videoId);
       if (target?.videoBlobKey) {
         await deleteMediaBlob(target.videoBlobKey).catch(() => {});
@@ -769,15 +1007,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })),
         channels: target
           ? s.channels.map((ch) =>
-              ch.id === target.channelId
-                ? { ...ch, videoCount: Math.max(0, ch.videoCount - 1) }
-                : ch
+              ch.id === target.channelId ? { ...ch, videoCount: Math.max(0, ch.videoCount - 1) } : ch
             )
           : s.channels,
       }));
       showToast('Video deleted');
     },
-    [miniplayer?.videoId, showToast, state.videos]
+    [miniplayer?.videoId, showToast, state.videos, syncStateFromBase]
   );
 
   const updateChannelProfile = useCallback(
@@ -791,6 +1027,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }) => {
       const cleanName = data.name.trim() || 'My Channel';
       const cleanHandle = data.handle.trim().replace(/^@/, '').replace(/\s+/g, '').toLowerCase() || 'mychannel';
+
+      if (serverConnectedRef.current) {
+        const fd = new FormData();
+        fd.append('name', cleanName);
+        fd.append('handle', cleanHandle);
+        fd.append('description', data.description.trim());
+        if (data.avatarFile) fd.append('avatar', data.avatarFile);
+        if (data.bannerFile) fd.append('banner', data.bannerFile);
+        await fetch(apiUrl(serverUrlRef.current, `/api/channels/${data.channelId}`), {
+          method: 'PUT',
+          body: fd,
+        });
+        await syncStateFromBase(serverUrlRef.current);
+        setState((s) => ({
+          ...s,
+          user: { ...s.user, name: cleanName, handle: `@${cleanHandle}` },
+        }));
+        showToast('Channel profile saved to PC server');
+        return;
+      }
+
       let avatarBlobKey: string | undefined;
       let bannerBlobKey: string | undefined;
       let avatarUrl: string | undefined;
@@ -809,19 +1066,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       setState((s) => ({
         ...s,
-        channels: s.channels.map((ch) => {
-          if (ch.id !== data.channelId) return ch;
-          return {
-            ...ch,
-            name: cleanName,
-            handle: cleanHandle,
-            description: data.description.trim(),
-            avatarBlobKey: avatarBlobKey ?? ch.avatarBlobKey,
-            avatar: avatarUrl ?? (ch.avatarBlobKey ? ch.avatar : makeAvatarSvg(cleanName.slice(0, 2), ch.accentColor)),
-            bannerBlobKey: bannerBlobKey ?? ch.bannerBlobKey,
-            banner: bannerUrl ?? ch.banner,
-          };
-        }),
+        channels: s.channels.map((ch) =>
+          ch.id !== data.channelId
+            ? ch
+            : {
+                ...ch,
+                name: cleanName,
+                handle: cleanHandle,
+                description: data.description.trim(),
+                avatarBlobKey: avatarBlobKey ?? ch.avatarBlobKey,
+                avatar: avatarUrl ?? (ch.avatarBlobKey ? ch.avatar : makeAvatarSvg(cleanName.slice(0, 2), ch.accentColor)),
+                bannerBlobKey: bannerBlobKey ?? ch.bannerBlobKey,
+                banner: bannerUrl ?? ch.banner,
+              }
+        ),
         user:
           s.user.channelId === data.channelId
             ? {
@@ -835,21 +1093,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }));
       showToast('Channel profile saved');
     },
-    [registerBlobUrl, showToast]
+    [registerBlobUrl, showToast, syncStateFromBase]
   );
 
   const resetAllData = useCallback(async () => {
-    for (const url of Object.values(mediaUrlsRef.current)) {
-      URL.revokeObjectURL(url);
-    }
+    for (const url of Object.values(mediaUrlsRef.current)) URL.revokeObjectURL(url);
     mediaUrlsRef.current = {};
     setMediaUrls({});
     await clearAllMediaBlobs().catch(() => {});
     localStorage.removeItem(STORAGE_KEY);
     setMiniplayer(null);
     setState(createDefaultState());
-    showToast('All local data cleared');
-  }, [showToast]);
+    if (serverConnectedRef.current) await syncStateFromBase(serverUrlRef.current);
+    showToast('Local browser cache cleared');
+  }, [showToast, syncStateFromBase]);
 
   const toggleSignIn = useCallback(() => {
     setState((s) => {
@@ -868,42 +1125,56 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const getVideo = useCallback((id: string) => state.videos.find((v) => v.id === id), [state.videos]);
 
   const resolveMediaUrl = useCallback(
-    (v: Video) => (v.videoBlobKey ? mediaUrls[v.videoBlobKey] ?? '' : v.videoUrl),
-    [mediaUrls]
+    (v: Video) => {
+      if (v.videoBlobKey && mediaUrls[v.videoBlobKey]) return mediaUrls[v.videoBlobKey];
+      return apiUrl(serverUrl, v.videoUrl);
+    },
+    [mediaUrls, serverUrl]
+  );
+
+  const resolveDownloadUrl = useCallback(
+    (v: Video) => {
+      if (v.storedFile) return apiUrl(serverUrl, `/api/download/${v.id}`);
+      if (v.videoUrl?.startsWith('http')) return v.videoUrl;
+      return null;
+    },
+    [serverUrl]
   );
 
   const resolveThumbUrl = useCallback(
     (v: Video) => {
       if (v.thumbnailBlobKey && mediaUrls[v.thumbnailBlobKey]) return mediaUrls[v.thumbnailBlobKey];
-      if (v.thumbnail) return v.thumbnail;
+      if (v.thumbnail) return apiUrl(serverUrl, v.thumbnail);
       return makeSvgThumb(
         v.title,
-        v.isShort ? 'Short' : v.category,
+        v.originalFormat ? `${v.originalFormat} • ${v.category}` : v.isShort ? 'Short' : v.category,
         v.ambientColors?.[0] ?? '#1e293b',
         v.ambientColors?.[1] ?? '#0f172a',
         v.isShort ? 360 : 640,
         v.isShort ? 640 : 360
       );
     },
-    [mediaUrls]
+    [mediaUrls, serverUrl]
   );
 
   const resolveChannelAvatar = useCallback(
     (ch?: Channel) => {
       if (!ch) return makeAvatarSvg('U', '#334155');
       if (ch.avatarBlobKey && mediaUrls[ch.avatarBlobKey]) return mediaUrls[ch.avatarBlobKey];
-      return ch.avatar || makeAvatarSvg(ch.name.slice(0, 2), ch.accentColor);
+      if (ch.avatar) return apiUrl(serverUrl, ch.avatar);
+      return makeAvatarSvg(ch.name.slice(0, 2), ch.accentColor);
     },
-    [mediaUrls]
+    [mediaUrls, serverUrl]
   );
 
   const resolveChannelBanner = useCallback(
     (ch?: Channel) => {
       if (!ch) return makeSvgThumb('Channel', '', '#0f172a', '#1e293b', 1280, 260);
       if (ch.bannerBlobKey && mediaUrls[ch.bannerBlobKey]) return mediaUrls[ch.bannerBlobKey];
-      return ch.banner;
+      if (ch.banner) return apiUrl(serverUrl, ch.banner);
+      return makeSvgThumb(ch.name, 'Shared PC Storage Channel', '#0f172a', ch.accentColor || '#2563eb', 1280, 260);
     },
-    [mediaUrls]
+    [mediaUrls, serverUrl]
   );
 
   const hydratedUser: UserProfile = {
@@ -911,7 +1182,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     avatar:
       state.user.avatarBlobKey && mediaUrls[state.user.avatarBlobKey]
         ? mediaUrls[state.user.avatarBlobKey]
-        : state.user.avatar || makeAvatarSvg(state.user.name.slice(0, 2), '#0ea5e9'),
+        : state.user.avatar
+          ? apiUrl(serverUrl, state.user.avatar)
+          : makeAvatarSvg(state.user.name.slice(0, 2), '#0ea5e9'),
   };
 
   return (
@@ -920,6 +1193,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         ...state,
         user: hydratedUser,
         mediaReady,
+        serverUrl,
+        serverHealth,
+        serverConnected,
+        connectToServer,
+        refreshFromServer,
         guideExpanded,
         setGuideExpanded,
         toggleGuide,
@@ -963,6 +1241,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         getChannel,
         getVideo,
         resolveMediaUrl,
+        resolveDownloadUrl,
         resolveThumbUrl,
         resolveChannelAvatar,
         resolveChannelBanner,
@@ -974,6 +1253,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setCreateModalOpen,
         profileModalOpen,
         setProfileModalOpen,
+        serverModalOpen,
+        setServerModalOpen,
       }}
     >
       {children}

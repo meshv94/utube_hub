@@ -47,6 +47,7 @@ export const WatchPage: React.FC = () => {
     setCreateModalOpen,
     deleteVideo,
     resolveThumbUrl,
+    resolveDownloadUrl,
     resolveChannelAvatar,
     openMiniplayer,
     showToast,
@@ -204,12 +205,18 @@ export const WatchPage: React.FC = () => {
             <button className="yt-pill-btn" onClick={() => setShareModalVideo(video)}>
               <Share2 size={18} /> Share
             </button>
-            <button
-              className="yt-pill-btn"
-              onClick={() => showToast('Offline download queued (demo)')}
-            >
-              <Download size={18} /> Download
-            </button>
+            {resolveDownloadUrl(video) ? (
+              <a className="yt-pill-btn" href={resolveDownloadUrl(video)!} download>
+                <Download size={18} /> Download
+              </a>
+            ) : (
+              <button
+                className="yt-pill-btn"
+                onClick={() => showToast('Download available when hosted on PC server')}
+              >
+                <Download size={18} /> Download
+              </button>
+            )}
             <button className="yt-pill-btn" onClick={() => setSaveModalVideoId(video.id)}>
               <Bookmark size={18} /> Save
             </button>

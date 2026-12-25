@@ -48,6 +48,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     recordHistory,
     incrementView,
     resolveMediaUrl,
+    resolveDownloadUrl,
     resolveThumbUrl,
     showToast,
     theme,
@@ -57,7 +58,9 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
   const seekWrapRef = useRef<HTMLDivElement>(null);
   const viewedRef = useRef<string | null>(null);
   const mediaSrc = resolveMediaUrl(video);
+  const downloadSrc = resolveDownloadUrl(video);
   const posterSrc = resolveThumbUrl(video);
+  const [codecError, setCodecError] = useState(false);
 
   const [playing, setPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
@@ -93,6 +96,7 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
     setCurrentTime(0);
     setCountdown(null);
     setSettingsOpen(false);
+    setCodecError(false);
     setCaptionsOn(Boolean(video.captions?.length));
     const el = videoRef.current;
     if (el) {
@@ -325,11 +329,34 @@ export const VideoPlayer: React.FC<VideoPlayerProps> = ({
           }}
           onPlay={() => setPlaying(true)}
           onPause={() => setPlaying(false)}
+          onError={() => {
+            if (mediaSrc) setCodecError(true);
+          }}
           onEnded={() => {
             setPlaying(false);
             if (autoplay && nextVideo && !loop) setCountdown(5);
           }}
         />
+
+        {(codecError || video.transcoding) && (
+          <div className="yt-autoplay-overlay" style={{ background: 'rgba(0,0,0,0.88)' }}>
+            <div style={{ fontSize: 17, fontWeight: 700 }}>
+              {video.transcoding
+                ? 'Converting video format on your PC server…'
+                : `Format (${video.originalFormat || 'codec'}) cannot be decoded directly by this browser`}
+            </div>
+            <p style={{ fontSize: 13, color: '#bbb', maxWidth: 440 }}>
+              {video.transcoding
+                ? 'FFmpeg is transcoding this file to MP4 (H.264/AAC) for universal browser streaming. It will refresh automatically once ready.'
+                : 'Install FFmpeg on the PC server to auto-transcode MKV/AVI/FLV/WMV/MOV into streamable MP4, or download the original file to watch in VLC.'}
+            </p>
+            {downloadSrc && (
+              <a href={downloadSrc} className="yt-pill-btn primary" download>
+                Download original {video.originalFormat ? `(.${video.originalFormat.toLowerCase()})` : 'file'}
+              </a>
+            )}
+          </div>
+        )}
 
         {feedbackIcon && (
           <div className="yt-player-big-feedback" key={`${feedbackIcon}-${Date.now()}`}>

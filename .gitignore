@@ -3,5 +3,5 @@ dist
 .DS_Store
 *.local
 .vercel
-
 tsconfig.tsbuildinfo
+server/storage

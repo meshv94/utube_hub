@@ -37,6 +37,10 @@ export interface Video {
   videoBlobKey?: string;
   fileName?: string;
   fileSizeBytes?: number;
+  originalFormat?: string;
+  videoMime?: string;
+  transcoding?: boolean;
+  storedFile?: string;
   durationSec: number;
   durationText: string;
   views: number;
