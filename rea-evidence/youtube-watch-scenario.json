@@ -1,0 +1,65 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "https://www.youtube.com/watch?v=tVzUXW6siu0"
+  },
+  "environment": {
+    "viewport": {
+      "width": 1280,
+      "height": 720,
+      "device_scale_factor": 1
+    },
+    "locale": "en-US",
+    "timezone": "UTC",
+    "color_scheme": "dark",
+    "reduced_motion": "reduce",
+    "service_workers": "block"
+  },
+  "actions": [
+    {
+      "step_id": "watch-flexy-ready",
+      "action": "wait_for",
+      "locator": {
+        "kind": "css",
+        "selector": "ytd-watch-flexy"
+      },
+      "state": "attached",
+      "timeout_ms": 20000
+    },
+    {
+      "step_id": "watch-title-visible",
+      "action": "wait_for",
+      "locator": {
+        "kind": "css",
+        "selector": "h1.ytd-watch-metadata"
+      },
+      "state": "visible",
+      "timeout_ms": 20000
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "url",
+      "accessibility"
+    ],
+    "at_end": [
+      "url",
+      "dom",
+      "accessibility",
+      "screenshot"
+    ],
+    "events": [
+      "network",
+      "console"
+    ],
+    "network": {
+      "request_body": false,
+      "response_body": false,
+      "header_values": false
+    }
+  }
+}

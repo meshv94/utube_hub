@@ -1,0 +1,99 @@
+{
+  "browser": {
+    "mode": "launch",
+    "executable_path": "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
+    "headless": true
+  },
+  "start_url": {
+    "url": "https://www.youtube.com/"
+  },
+  "environment": {
+    "viewport": {
+      "width": 1280,
+      "height": 720,
+      "device_scale_factor": 1
+    },
+    "locale": "en-US",
+    "timezone": "UTC",
+    "color_scheme": "dark",
+    "reduced_motion": "reduce",
+    "service_workers": "block"
+  },
+  "actions": [
+    {
+      "step_id": "home-load",
+      "action": "wait_for",
+      "locator": {
+        "kind": "css",
+        "selector": "ytd-app"
+      },
+      "state": "attached",
+      "timeout_ms": 20000
+    },
+    {
+      "step_id": "home-masthead-visible",
+      "action": "wait_for",
+      "locator": {
+        "kind": "css",
+        "selector": "ytd-masthead"
+      },
+      "state": "visible",
+      "timeout_ms": 20000
+    },
+    {
+      "step_id": "search-results",
+      "action": "goto",
+      "destination": {
+        "url": "https://www.youtube.com/results?search_query=web+development+tutorial"
+      },
+      "wait_until": "domcontentloaded",
+      "timeout_ms": 20000
+    },
+    {
+      "step_id": "search-wait-content",
+      "action": "wait_for",
+      "locator": {
+        "kind": "css",
+        "selector": "ytd-search"
+      },
+      "state": "attached",
+      "timeout_ms": 20000
+    },
+    {
+      "step_id": "shorts-route",
+      "action": "goto",
+      "destination": {
+        "url": "https://www.youtube.com/shorts"
+      },
+      "wait_until": "domcontentloaded",
+      "timeout_ms": 20000
+    }
+  ],
+  "capture": {
+    "after_each_step": [
+      "url",
+      "accessibility",
+      "history",
+      "storage"
+    ],
+    "at_end": [
+      "url",
+      "dom",
+      "accessibility",
+      "history",
+      "storage",
+      "screenshot"
+    ],
+    "events": [
+      "console",
+      "page-errors",
+      "network",
+      "frames"
+    ],
+    "network": {
+      "request_body": false,
+      "response_body": false,
+      "header_values": false
+    }
+  }
+}

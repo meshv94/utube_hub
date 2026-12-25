@@ -1,0 +1,124 @@
+/* Design tokens derived directly from REA Evidence captures of https://www.youtube.com/
+ * Evidence IDs:
+ *   - Home:  ev_f6a7f872f5ce54645f06e6439fc133e5c4ba080218de0e6e0df46c01a35512c8
+ *   - Watch: ev_b9639ee170287e26ae9b866ceb41abc29ee02df33a1c1cb977a31f69ba9db567
+ *   - Search/Shorts: ev_f6b6ffe6b4cd2347e60b1f6876c52a4634fdcdd2bb8d608153f3af7dfe0823df
+ */
+
+:root {
+  --font-family: "Roboto", "YouTube Sans", Arial, sans-serif;
+
+  /* Observed layout metrics */
+  --ytd-masthead-height: 56px;
+  --ytd-mini-guide-width: 72px;
+  --ytd-guide-width: 240px;
+  --ytd-rich-grid-item-min-width: 326.8px;
+  --ytd-rich-grid-item-max-width: 700px;
+  --ytd-rich-grid-item-margin: 16px;
+  --ytd-rich-grid-row-margin: 36px;
+  --ytd-watch-flexy-sidebar-width: 388px;
+  --ytd-watch-flexy-sidebar-min-width: 320px;
+  --ytd-watch-compact-thumbnail-width: 168px;
+  --ytd-watch-flexy-horizontal-page-margin: 24px;
+  --ytd-watch-flexy-top-padding: 24px;
+
+  /* Observed 2025/2026 "Delhi" player pill tokens */
+  --yt-delhi-bottom-controls-height: 52px;
+  --yt-delhi-pill-height: 40px;
+  --yt-delhi-pill-top-height: 36px;
+  --yt-delhi-big-mode-pill-height: 48px;
+
+  /* Brand accents */
+  --yt-brand-red: #ff0033;
+  --yt-brand-red-classic: #ff0000;
+  --yt-link-blue: #3ea6ff;
+
+  /* Radius */
+  --yt-radius-sm: 6px;
+  --yt-radius-md: 8px;
+  --yt-radius-lg: 12px;
+  --yt-radius-xl: 18px;
+  --yt-radius-pill: 9999px;
+
+  /* Z-index layers */
+  --z-base: 1;
+  --z-chips: 90;
+  --z-mini-guide: 100;
+  --z-masthead: 200;
+  --z-guide-backdrop: 290;
+  --z-guide-drawer: 300;
+  --z-miniplayer: 400;
+  --z-popover: 500;
+  --z-modal: 600;
+  --z-toast: 700;
+}
+
+[data-theme="dark"] {
+  --yt-bg-base: #0f0f0f;
+  --yt-bg-raised: #212121;
+  --yt-bg-elevated: #282828;
+  --yt-bg-surface: #272727;
+  --yt-bg-surface-hover: #3f3f3f;
+  --yt-bg-chip: rgba(255, 255, 255, 0.1);
+  --yt-bg-chip-hover: rgba(255, 255, 255, 0.2);
+  --yt-bg-chip-active: #f1f1f1;
+  --yt-text-chip-active: #0f0f0f;
+  --yt-bg-input: #121212;
+  --yt-bg-input-btn: #222222;
+  --yt-border: rgba(255, 255, 255, 0.14);
+  --yt-border-strong: rgba(255, 255, 255, 0.22);
+  --yt-text-primary: #f1f1f1;
+  --yt-text-secondary: #aaaaaa;
+  --yt-text-disabled: #717171;
+  --yt-text-inverse: #0f0f0f;
+  --yt-btn-primary-bg: #f1f1f1;
+  --yt-btn-primary-bg-hover: #d9d9d9;
+  --yt-btn-primary-text: #0f0f0f;
+  --yt-badge-bg: rgba(0, 0, 0, 0.8);
+  --yt-badge-text: #ffffff;
+  --yt-skeleton: #272727;
+  --yt-hover-bg: rgba(255, 255, 255, 0.1);
+  --yt-masthead-glass: rgba(15, 15, 15, 0.94);
+  --yt-shadow: 0 4px 32px rgba(0, 0, 0, 0.55);
+  --yt-delhi-pill-bg: rgba(15, 15, 15, 0.56);
+  --yt-delhi-pill-bg-hover: rgba(35, 35, 35, 0.72);
+  --yt-link-color: #3ea6ff;
+  --yt-stack-layer-1: rgba(255, 255, 255, 0.18);
+  --yt-stack-layer-2: rgba(255, 255, 255, 0.08);
+  --yt-scrollbar-thumb: #717171;
+}
+
+[data-theme="light"] {
+  --yt-bg-base: #ffffff;
+  --yt-bg-raised: #ffffff;
+  --yt-bg-elevated: #f8f8f8;
+  --yt-bg-surface: #f2f2f2;
+  --yt-bg-surface-hover: #e5e5e5;
+  --yt-bg-chip: rgba(0, 0, 0, 0.05);
+  --yt-bg-chip-hover: rgba(0, 0, 0, 0.1);
+  --yt-bg-chip-active: #0f0f0f;
+  --yt-text-chip-active: #ffffff;
+  --yt-bg-input: #ffffff;
+  --yt-bg-input-btn: #f8f8f8;
+  --yt-border: rgba(0, 0, 0, 0.1);
+  --yt-border-strong: rgba(0, 0, 0, 0.2);
+  --yt-text-primary: #0f0f0f;
+  --yt-text-secondary: #606060;
+  --yt-text-disabled: #909090;
+  --yt-text-inverse: #ffffff;
+  --yt-btn-primary-bg: #0f0f0f;
+  --yt-btn-primary-bg-hover: #272727;
+  --yt-btn-primary-text: #ffffff;
+  --yt-badge-bg: rgba(0, 0, 0, 0.78);
+  --yt-badge-text: #ffffff;
+  --yt-skeleton: #e5e5e5;
+  --yt-hover-bg: rgba(0, 0, 0, 0.06);
+  --yt-masthead-glass: rgba(255, 255, 255, 0.96);
+  --yt-shadow: 0 4px 28px rgba(0, 0, 0, 0.18);
+  --yt-delhi-pill-bg: rgba(15, 15, 15, 0.56);
+  --yt-delhi-pill-bg-hover: rgba(35, 35, 35, 0.72);
+  --yt-link-color: #065fd4;
+  --yt-stack-layer-1: rgba(0, 0, 0, 0.16);
+  --yt-stack-layer-2: rgba(0, 0, 0, 0.08);
+  --yt-scrollbar-thumb: #b0b0b0;
+}
