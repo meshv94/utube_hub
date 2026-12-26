@@ -36,6 +36,11 @@ export function getSavedServerUrl(): string {
   }
   const envUrl = (import.meta.env.VITE_API_URL as string | undefined)?.trim();
   if (envUrl) return envUrl.replace(/\/+$/, '');
+  // On clean public frontend aliases, route API & media directly to the permanent D:\utube-storage backend.
+  const host = window.location.hostname;
+  if (host.endsWith('.vercel.app') || host === 'utube-hub.onrender.com') {
+    return 'https://desktop-2nm2e0i.tail260359.ts.net';
+  }
   return '';
 }
 
